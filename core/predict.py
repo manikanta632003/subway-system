@@ -15,7 +15,9 @@ _lr_path  = os.path.join(_models_dir, "lr.pkl")
 _cols_path = os.path.join(_models_dir, "feature_cols.pkl")
 
 if not os.path.exists(_xgb_path) or not os.path.exists(_rf_path) or not os.path.exists(_lr_path):
-    from core.train import xgb, rf, lr, feature_cols
+    print("[AUTO] Model files not found — training models (this may take a minute)...")
+    from core.train import train_models
+    xgb, rf, lr, feature_cols = train_models()
 else:
     xgb = pickle.load(open(_xgb_path, "rb"))
     rf  = pickle.load(open(_rf_path,  "rb"))
