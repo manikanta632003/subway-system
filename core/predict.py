@@ -14,15 +14,27 @@ _rf_path  = os.path.join(_models_dir, "rf.pkl")
 _lr_path  = os.path.join(_models_dir, "lr.pkl")
 _cols_path = os.path.join(_models_dir, "feature_cols.pkl")
 
-if not os.path.exists(_xgb_path) or not os.path.exists(_rf_path) or not os.path.exists(_lr_path):
-    print("[AUTO] Model files not found — training models (this may take a minute)...")
-    from core.train import train_models
-    xgb, rf, lr, feature_cols = train_models()
-else:
-    xgb = pickle.load(open(_xgb_path, "rb"))
-    rf  = pickle.load(open(_rf_path,  "rb"))
-    lr  = pickle.load(open(_lr_path,  "rb"))
-    feature_cols = pickle.load(open(_cols_path, "rb"))
+_xgb = None
+_rf = None
+_lr = None
+_feature_cols = None
+
+def _get_models():
+    global _xgb, _rf, _lr, _feature_cols
+    if _xgb is not None:
+        return _xgb, _rf, _lr, _feature_cols
+
+    if not os.path.exists(_xgb_path) or not os.path.exists(_rf_path) or not os.path.exists(_lr_path):
+        print("[AUTO] Model files not found — training models (this may take a minute)...")
+        from core.train import train_models
+        _xgb, _rf, _lr, _feature_cols = train_models()
+    else:
+        _xgb = pickle.load(open(_xgb_path, "rb"))
+        _rf  = pickle.load(open(_rf_path,  "rb"))
+        _lr  = pickle.load(open(_lr_path,  "rb"))
+        _feature_cols = pickle.load(open(_cols_path, "rb"))
+    
+    return _xgb, _rf, _lr, _feature_cols
 
 # ── Load historical data ──────────────────────────────────────────────────────
 df = pd.read_csv(os.path.join(BASE_DIR, "data", "subway.csv"))
@@ -45,7 +57,10 @@ for station in ALL_STATIONS:
         avg = float(sdf['ridership'].mean())
         _station_stats[station] = {'lag_1': avg, 'lag_7': avg, 'rolling_avg_7': avg}
 
+import functools
+
 # ── Year-over-year growth rate from historical data ───────────────────────────
+@functools.lru_cache(maxsize=None)
 def _growth_factor(target_year: int, station: str) -> float:
     """Compute YoY growth and extrapolate to target_year."""
     sdf = df[df['station'] == station]
@@ -66,25 +81,29 @@ def _growth_factor(target_year: int, station: str) -> float:
 
 
 # ── Historical pattern baseline ───────────────────────────────────────────────
+@functools.lru_cache(maxsize=None)
+def _cached_historical_baseline(month: int, dow: int, year: int, station: str) -> float:
+    """Cached version of baseline computation."""
+    sdf = df[(df['station'] == station) &
+             (df['dow']   == dow) &
+             (df['month'] == month)]
+
+    if sdf.empty:
+        # Fallback: station × month average
+        sdf = df[(df['station'] == station) & (df['month'] == month)]
+    if sdf.empty:
+        sdf = df[df['station'] == station]
+
+    base = float(sdf['ridership'].mean())
+    gf   = _growth_factor(year, station)
+    return base * gf
+
 def _historical_baseline(date, station: str) -> float:
     """
     Return the average ridership for the same station + day-of-week + month
     across all historical years, then apply YoY growth extrapolation.
     """
-    sdf = df[(df['station'] == station) &
-             (df['dow']   == date.dayofweek) &
-             (df['month'] == date.month)]
-
-    if sdf.empty:
-        # Fallback: station × month average
-        sdf = df[(df['station'] == station) & (df['month'] == date.month)]
-    if sdf.empty:
-        sdf = df[df['station'] == station]
-
-    base = float(sdf['ridership'].mean())
-    gf   = _growth_factor(date.year, station)
-    return base * gf
-
+    return _cached_historical_baseline(date.month, date.dayofweek, date.year, station)
 
 def _ml_predict(date, station: str):
     """Run the ML ensemble on the given date/station."""
@@ -94,6 +113,9 @@ def _ml_predict(date, station: str):
     features = create_prediction_features(
         date, station, stats['lag_1'], stats['lag_7'], stats['rolling_avg_7']
     )
+    
+    xgb, rf, lr, feature_cols = _get_models()
+    
     features = features[feature_cols]
     xgb_val = float(xgb.predict(features)[0])
     rf_val  = float(rf.predict(features)[0])
@@ -102,6 +124,10 @@ def _ml_predict(date, station: str):
     return ensemble, xgb_val, rf_val, lr_val
 
 
+# Fast lookup dict for actuals
+_actuals_lookup = dict(zip(zip(df['date'], df['station']), df['ridership']))
+
+@functools.lru_cache(maxsize=None)
 def predict(date, station='A'):
     """
     Predict ridership for a specific date and station.
@@ -111,9 +137,9 @@ def predict(date, station='A'):
     today = pd.to_datetime(datetime.today().date())
 
     if date < today:
-        row = df[(df['date'] == date) & (df['station'] == station)]
-        if not row.empty:
-            return int(row['ridership'].values[0]), "actual"
+        ts = pd.Timestamp(date)
+        if (ts, station) in _actuals_lookup:
+            return int(_actuals_lookup[(ts, station)]), "actual"
         # Date not in CSV — use historical baseline
         return int(_historical_baseline(date, station)), "estimated"
 
@@ -123,7 +149,7 @@ def predict(date, station='A'):
     blended = hist * 0.60 + ml * 0.40
     return int(blended), "predicted"
 
-
+@functools.lru_cache(maxsize=None)
 def predict_with_confidence(date, station='A'):
     """
     Predict ridership with confidence interval from ensemble spread.
@@ -132,9 +158,9 @@ def predict_with_confidence(date, station='A'):
     today = pd.to_datetime(datetime.today().date())
 
     if date < today:
-        row = df[(df['date'] == date) & (df['station'] == station)]
-        if not row.empty:
-            val = int(row['ridership'].values[0])
+        ts = pd.Timestamp(date)
+        if (ts, station) in _actuals_lookup:
+            val = int(_actuals_lookup[(ts, station)])
             return val, "actual", [val, val, val]
         val = int(_historical_baseline(date, station))
         return val, "estimated", [val, val, val]

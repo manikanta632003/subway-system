@@ -139,6 +139,11 @@ def _load_metrics():
             return json.load(f)
     return None
 
+@st.cache_data(show_spinner=False)
+def _generate_pdf_cached(df, title, metrics):
+    from utils.export import generate_pdf_report
+    return generate_pdf_report(df, title=title, metrics=metrics)
+
 
 # ── Page routing ─────────────────────────────────────────────────────────────
 if page == "⚡ Live Monitor":
@@ -185,8 +190,7 @@ elif page == "🔍 Predict":
                 col_csv, col_pdf = st.columns(2)
                 csv = df.to_csv(index=False).encode("utf-8")
                 col_csv.download_button("⬇ Download Report (CSV)", csv, file_name=f"single_date_{d}.csv", mime="text/csv", use_container_width=True)
-                from utils.export import generate_pdf_report
-                pdf_bytes = generate_pdf_report(df, title=f"Station Prediction for {d}", metrics=_load_metrics())
+                pdf_bytes = _generate_pdf_cached(df, title=f"Station Prediction for {d}", metrics=_load_metrics())
                 col_pdf.download_button("📄 Download Report (PDF)", pdf_bytes, file_name=f"single_date_{d}.pdf", mime="application/pdf", use_container_width=True)
 
             except Exception as e:
@@ -256,8 +260,7 @@ elif page == "🔍 Predict":
                 col_csv, col_pdf = st.columns(2)
                 csv = df.to_csv(index=False).encode("utf-8")
                 col_csv.download_button("⬇ Download Report (CSV)", csv, file_name=f"ridership_{station_name}_{s}_{e}.csv", mime="text/csv", use_container_width=True)
-                from utils.export import generate_pdf_report
-                pdf_bytes = generate_pdf_report(df, title=f"Range Report: {station_name}", metrics=_load_metrics())
+                pdf_bytes = _generate_pdf_cached(df, title=f"Range Report: {station_name}", metrics=_load_metrics())
                 col_pdf.download_button("📄 Download Report (PDF)", pdf_bytes, file_name=f"ridership_{station_name}_{s}_{e}.pdf", mime="application/pdf", use_container_width=True)
 
             except Exception as e:

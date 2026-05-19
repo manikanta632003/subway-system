@@ -21,9 +21,17 @@ def render():
     today = pd.to_datetime(dt_lib.date.today())
 
     # Build station data
+    # Cache the base predictions so we don't run the ML models every single second
+    if "live_base_preds" not in st.session_state or st.session_state.get("live_date") != today:
+        st.session_state.live_base_preds = {}
+        st.session_state.live_date = today
+        for code in STATION_MAP.keys():
+            base, _ = predict(today, code)
+            st.session_state.live_base_preds[code] = base
+
     station_data = []
     for code, name in STATION_MAP.items():
-        base, _ = predict(today, code)
+        base = st.session_state.live_base_preds[code]
         noise = random.randint(-int(base * 0.05), int(base * 0.05))
         live_val = base + noise
         delta = noise
@@ -66,5 +74,5 @@ def render():
 
     # Auto-refresh
     if refresh:
-        time.sleep(5)
+        time.sleep(3)
         st.rerun()
